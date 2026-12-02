@@ -1,0 +1,35 @@
+# Streamlit dashboard. Local mode (no API) runs the trained models inside this container.
+FROM python:3.12-slim
+ENV PIP_DEFAULT_TIMEOUT=300 PIP_RETRIES=10
+
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
+    STREAMLIT_SERVER_HEADLESS=true STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt requirements-ui.txt ./
+RUN pip install torch==2.15.0 --index-url "$TORCH_INDEX_URL" \
+    && pip install -r requirements-ui.txt
+
+COPY src ./src
+COPY ui ./ui
+COPY xai ./xai
+COPY reports ./reports
+COPY artifacts ./artifacts
+COPY models ./models
+COPY data/raw ./data/raw
+COPY data/splits ./data/splits
+COPY .streamlit ./.streamlit
+
+RUN useradd --create-home --uid 1000 hexamind && mkdir -p data/ui_cache data/ui_state data/features \
+    && chown -R hexamind /app
+USER hexamind
+
+ENV PORT=8501
+EXPOSE 8501
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD python -c "import os,urllib.request; urllib.request.urlopen('http://localhost:%s/_stcore/health' % os.environ.get('PORT','8501'), timeout=4)"
+CMD ["sh", "-c", "streamlit run ui/app.py --server.port=${PORT} --server.address=0.0.0.0"]
