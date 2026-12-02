@@ -1,0 +1,14 @@
+{
+  "input_dim": 51,
+  "latent_dim": 16,
+  "threshold": 0.12589158192276956,
+  "percentile": 95,
+  "epochs": 50,
+  "batch_size": 64,
+  "healthy_rul_proxy": 125,
+  "train_healthy_rows": 6561,
+  "validation_healthy_rows": 1570,
+  "rolling_window": 5,
+  "ewma_span": 5,
+  "scaler": "StandardScaler"
+}

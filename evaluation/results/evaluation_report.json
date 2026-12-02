@@ -1,0 +1,94 @@
+{
+  "xgboost": {
+    "validation": {
+      "RMSE": 15.7963,
+      "MAE": 11.5704,
+      "PI90_Coverage": 0.8851,
+      "PI90_Mean_Width": 46.5866,
+      "Samples": 3490
+    },
+    "test_all_cycles": {
+      "RMSE": 19.124,
+      "MAE": 14.5247,
+      "PI90_Coverage": 0.9146,
+      "PI90_Mean_Width": 49.6794,
+      "Samples": 10196
+    },
+    "test_last_cycle": {
+      "RMSE": 16.8609,
+      "MAE": 12.1062,
+      "PI90_Coverage": 0.9,
+      "PI90_Mean_Width": 47.861,
+      "Samples": 100
+    }
+  },
+  "lstm": {
+    "validation": {
+      "RMSE": 11.3772,
+      "MAE": 9.1321,
+      "PI90_Coverage": 0.9011,
+      "PI90_Mean_Width": 30.5718,
+      "Samples": 3490
+    },
+    "test_all_cycles": {
+      "RMSE": 13.6733,
+      "MAE": 11.3689,
+      "PI90_Coverage": 0.9114,
+      "PI90_Mean_Width": 34.2119,
+      "Samples": 10196
+    },
+    "test_last_cycle": {
+      "RMSE": 12.7128,
+      "MAE": 9.58,
+      "PI90_Coverage": 0.9,
+      "PI90_Mean_Width": 31.2757,
+      "Samples": 100
+    }
+  },
+  "gru": {
+    "validation": {
+      "RMSE": 10.9777,
+      "MAE": 8.6294,
+      "PI90_Coverage": 0.9135,
+      "PI90_Mean_Width": 28.5236,
+      "Samples": 3490
+    },
+    "test_all_cycles": {
+      "RMSE": 13.9941,
+      "MAE": 11.4598,
+      "PI90_Coverage": 0.8754,
+      "PI90_Mean_Width": 32.0851,
+      "Samples": 10196
+    },
+    "test_last_cycle": {
+      "RMSE": 13.444,
+      "MAE": 9.6483,
+      "PI90_Coverage": 0.86,
+      "PI90_Mean_Width": 30.2432,
+      "Samples": 100
+    }
+  },
+  "cnn1d": {
+    "validation": {
+      "RMSE": 12.686,
+      "MAE": 10.1779,
+      "PI90_Coverage": 0.845,
+      "PI90_Mean_Width": 31.8873,
+      "Samples": 3490
+    },
+    "test_all_cycles": {
+      "RMSE": 14.993,
+      "MAE": 12.4292,
+      "PI90_Coverage": 0.8801,
+      "PI90_Mean_Width": 36.1219,
+      "Samples": 10196
+    },
+    "test_last_cycle": {
+      "RMSE": 14.13,
+      "MAE": 9.8308,
+      "PI90_Coverage": 0.86,
+      "PI90_Mean_Width": 31.3523,
+      "Samples": 100
+    }
+  }
+}

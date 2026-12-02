@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env first}
+      POSTGRES_DB: ${POSTGRES_DB:-hexamind}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mlflow:
+    build: ./docker/mlflow
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+
+  api:
+    build:
+      context: .
+      args:
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hexamind}
+      JWT_SECRET: ${JWT_SECRET:?copy .env.example to .env first}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?copy .env.example to .env first}
+      ENGINEER_USERNAME: ${ENGINEER_USERNAME:-engineer}
+      ENGINEER_PASSWORD: ${ENGINEER_PASSWORD:?copy .env.example to .env first}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-gru}
+      MLFLOW_TRACKING_URI: ""
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-hexamind-rul}
+      MLFLOW_LOG_PREDICTIONS: ${MLFLOW_LOG_PREDICTIONS:-false}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_LOCAL_ONLY: ${LLM_LOCAL_ONLY:-false}
+      HEXAMIND_REQUIRE_API: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    ports:
+      - "8501:8501"
+    environment:
+      HEXAMIND_API_URL: http://api:8000/api/v1
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  mlflow-data:
