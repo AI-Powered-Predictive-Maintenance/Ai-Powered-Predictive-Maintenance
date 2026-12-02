@@ -321,8 +321,6 @@ def get_client(api_url: str | None = None, token: str | None = None):
     When the API URL is set but unreachable, the returned LocalBackend carries
     `fallback_reason` so the UI can say why it is in local mode.
     """
-    if os.getenv("HEXAMIND_REQUIRE_API", "").lower() == "true":
-        raise
     api_url = api_url if api_url is not None else os.getenv("HEXAMIND_API_URL", "")
     token = token or os.getenv("HEXAMIND_API_TOKEN")
     reason = None
@@ -334,7 +332,9 @@ def get_client(api_url: str | None = None, token: str | None = None):
             if not token and user and password:
                 client.login(user, password)
             return client
-        except Exception as exc:  # noqa: BLE001 - any failure means "fall back to local mode"
+        except Exception as exc:
+            if os.getenv("HEXAMIND_REQUIRE_API", "").lower() == "true":
+                raise
             reason = f"{api_url} not reachable ({getattr(exc, 'code', type(exc).__name__)})"
     backend = LocalBackend()
     backend.fallback_reason = reason
