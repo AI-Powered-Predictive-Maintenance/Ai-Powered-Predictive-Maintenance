@@ -1,0 +1,10 @@
+{
+    "label_definition": "RUL <= 30",
+    "positive_rate": 0.15233415233415235,
+    "PR_AUC": 0.5488779346999145,
+    "ROC_AUC": 0.7793188405797101,
+    "Recall_at_precision_0.80": 0.3032258064516129,
+    "Precision_at_selected_threshold": 0.8,
+    "Selected_threshold": 0.1641581505537033,
+    "samples_evaluated": 4070
+}
