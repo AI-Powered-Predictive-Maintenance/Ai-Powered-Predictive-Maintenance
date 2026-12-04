@@ -1,0 +1,18 @@
+{
+  "input_dim": 45,
+  "latent_dim": 16,
+  "threshold": 0.0008096845704130828,
+  "threshold_source": "validation_precision_0.80",
+  "percentile": 95,
+  "epochs": 50,
+  "batch_size": 64,
+  "healthy_rul_proxy": 125,
+  "train_healthy_rows": 6561,
+  "validation_healthy_rows": 1570,
+  "window": 30,
+  "feature_set": "engineered",
+  "feature_source": "src/features.py",
+  "scaling": "processed CSVs are pre-scaled by artifacts/scaler.joblib; no private scaler",
+  "score_normalization": "score / (score + threshold)",
+  "healthy_percentile_threshold": 0.0007239411934278905
+}

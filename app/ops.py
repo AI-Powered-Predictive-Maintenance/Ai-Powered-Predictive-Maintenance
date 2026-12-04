@@ -331,14 +331,22 @@ def register(app, prefix: str):
         def view(window):
             res = service.predict(window)
             prob = logic.failure_probability(res["rul_mean"], res["rul_std"])
-            sev = logic.classify({"rul": res["rul_mean"], "failure_probability": prob}, thresholds)
+            anom = res.get("anomaly_score")
+            sev = logic.classify({"rul": res["rul_mean"], "failure_probability": prob, "anomaly_score": anom}, thresholds)
             return {"rul": round(res["rul_mean"], 2), "rul_low": round(res["rul_lower"], 2), "rul_high": round(res["rul_upper"], 2),
-                    "failure_probability": round(prob, 4), "anomaly_score": None, "severity": sev}
+                    "failure_probability": round(prob, 4),
+                    "anomaly_score": round(anom, 4) if anom is not None else None,
+                    "severity": sev}
 
         base, sim = view(frame), view(simulated)
+        anom_delta = (
+            round(sim["anomaly_score"] - base["anomaly_score"], 4)
+            if base["anomaly_score"] is not None and sim["anomaly_score"] is not None
+            else None
+        )
         out = {"machine_id": machine_id, "baseline": base, "simulated": sim, "stored": False,
                "delta": {"rul": round(sim["rul"] - base["rul"], 2), "failure_probability": round(sim["failure_probability"] - base["failure_probability"], 4),
-                         "anomaly_score": None}}
+                         "anomaly_score": anom_delta}}
         roi = body.get("roi")
         if roi:
             from reports.roi import roi_breakdown

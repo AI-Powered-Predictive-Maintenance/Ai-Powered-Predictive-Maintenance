@@ -1,13 +1,20 @@
+import json
 import sys
 import threading
 import time
 from pathlib import Path
 
 import numpy as np
+import torch
 
-SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+AE_DIR = Path(__file__).resolve().parent.parent / "results" / "autoencoder"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from serving import (  # noqa: E402
     ALLOWED_CHANNELS,
@@ -40,12 +47,16 @@ def required_rows(model_name):
 
 
 class ModelService:
-    def __init__(self, models_dir, artifacts_dir, default_model="gru"):
+    def __init__(self, models_dir, artifacts_dir, default_model="gru", ae_dir=AE_DIR):
         self.models_dir = Path(models_dir)
         self.artifacts = load_artifacts(artifacts_dir)
         self.default_model = default_model
+        self.ae_dir = Path(ae_dir)
         self._models = {}
         self._lock = threading.Lock()
+        self._ae = None
+        self._ae_lock = threading.Lock()
+        self._ae_loaded_attempted = False
 
     def available(self):
         return [name for name, file in MODEL_FILES.items() if (self.models_dir / file).is_file()]
@@ -65,6 +76,62 @@ class ModelService:
         except ImportError as exc:
             raise ModelUnavailable(f"dependency missing for {name}: {exc}") from exc
 
+    def _load_autoencoder(self):
+        weights_path = self.ae_dir / "autoencoder.pt"
+        config_path = self.ae_dir / "config.json"
+        features_path = self.ae_dir / "feature_names.json"
+        if not (weights_path.is_file() and config_path.is_file() and features_path.is_file()):
+            return None
+
+        from anomaly_detection.autoencoder import Autoencoder
+
+        with open(config_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        with open(features_path, "r", encoding="utf-8") as f:
+            feature_names = json.load(f)
+
+        input_dim = int(cfg.get("input_dim", len(feature_names)))
+        latent_dim = int(cfg.get("latent_dim", 16))
+        threshold = float(cfg.get("threshold", 0.0008096845704130828))
+
+        ae = Autoencoder(input_dim=input_dim, latent_dim=latent_dim)
+        state_dict = torch.load(weights_path, map_location="cpu")
+        ae.load_state_dict(state_dict)
+        ae.eval()
+
+        return {
+            "model": ae,
+            "feature_names": feature_names,
+            "threshold": threshold,
+            "lock": threading.Lock(),
+        }
+
+    def get_autoencoder(self):
+        with self._ae_lock:
+            if not self._ae_loaded_attempted:
+                self._ae_loaded_attempted = True
+                try:
+                    self._ae = self._load_autoencoder()
+                except Exception:
+                    self._ae = None
+            return self._ae
+
+    def _compute_anomaly_score(self, window):
+        ae_entry = self.get_autoencoder()
+        if ae_entry is None:
+            return None
+        try:
+            vector = raw_window_to_features(window, self.artifacts, min_rows=WINDOW)
+            ae_features = ae_entry["feature_names"]
+            row = [float(vector.get(col, 0.0)) for col in ae_features]
+            x = torch.tensor([row], dtype=torch.float32)
+            with ae_entry["lock"], torch.no_grad():
+                norm_score = ae_entry["model"].normalized_score(x, ae_entry["threshold"])
+                score_val = float(norm_score.reshape(-1)[0].item())
+            return max(0.0, min(1.0, score_val))
+        except Exception:
+            return None
+
     def get(self, name):
         with self._lock:
             if name not in self._models:
@@ -75,6 +142,7 @@ class ModelService:
         return sorted(self._models)
 
     def warm_up(self):
+        self.get_autoencoder()
         try:
             self.get(self.default_model)
             return True
@@ -104,8 +172,18 @@ class ModelService:
         result["latency_ms"] = round(latency_ms, 2)
         result["cycles_used"] = cycles
         result["out_of_training_range"] = out_of_training_range(window, self.artifacts)
+        anomaly_score = self._compute_anomaly_score(window)
+        result["anomaly_score"] = round(anomaly_score, 4) if anomaly_score is not None else None
         return result
 
 
-__all__ = ["ALLOWED_CHANNELS", "ModelService", "ModelUnavailable", "ContractError", "required_channels", "required_rows",
-           "validate_readings", "MODEL_FILES"]
+__all__ = [
+    "ALLOWED_CHANNELS",
+    "ModelService",
+    "ModelUnavailable",
+    "ContractError",
+    "required_channels",
+    "required_rows",
+    "validate_readings",
+    "MODEL_FILES",
+]
