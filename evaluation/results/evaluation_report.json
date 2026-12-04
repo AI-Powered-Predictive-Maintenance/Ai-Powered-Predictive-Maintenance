@@ -90,5 +90,65 @@
       "PI90_Mean_Width": 31.3523,
       "Samples": 100
     }
+  },
+  "autoencoder": {
+    "label_definition": "RUL <= 30",
+    "feature_set": "engineered",
+    "window": 30,
+    "threshold": 0.0008096845704130828,
+    "threshold_source": "validation_precision_0.80",
+    "normalized_threshold": 0.5,
+    "target_PR_AUC": 0.85,
+    "validation": {
+      "PR_AUC": 0.8924,
+      "ROC_AUC": 0.9686,
+      "Precision": 0.8016,
+      "Recall": 0.8145,
+      "Threshold": 0.0008096845704130828,
+      "Positive_Rate": 0.1523,
+      "Samples": 4070
+    },
+    "test_all_cycles": {
+      "PR_AUC": 0.3998,
+      "ROC_AUC": 0.9031,
+      "Precision": 0.3446,
+      "Recall": 0.5241,
+      "Threshold": 0.0008096845704130828,
+      "Positive_Rate": 0.0254,
+      "Samples": 13096
+    },
+    "test_last_cycle": {
+      "PR_AUC": 0.88,
+      "ROC_AUC": 0.9573,
+      "Precision": 0.9444,
+      "Recall": 0.68,
+      "Threshold": 0.0008096845704130828,
+      "Positive_Rate": 0.25,
+      "Samples": 100
+    },
+    "latency": {
+      "latency_ms_median": 0.1131,
+      "latency_ms_p95": 0.1368,
+      "repeats": 50
+    },
+    "targets": {
+      "PR_AUC_validation": {
+        "target": 0.85,
+        "actual": 0.8924,
+        "Met?": "Yes"
+      },
+      "PR_AUC_test_all_cycles": {
+        "target": 0.85,
+        "actual": 0.3998,
+        "Met?": "No"
+      },
+      "PR_AUC_test_last_cycle": {
+        "target": 0.85,
+        "actual": 0.88,
+        "Met?": "Yes"
+      },
+      "overall_Met?": "No"
+    },
+    "test_measured_once": true
   }
 }

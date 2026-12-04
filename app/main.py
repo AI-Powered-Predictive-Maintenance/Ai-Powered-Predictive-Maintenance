@@ -190,9 +190,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         window = int(window_size) if window_size else required_rows(name)
         frame = ops.window_frame(session, service, machine_id, window)
         result = service.predict(frame, name)
-        info = ops.assess(session, machine_id, result["rul_mean"], result["rul_std"])
+        anomaly_score = result.get("anomaly_score")
+        info = ops.assess(session, machine_id, result["rul_mean"], result["rul_std"], anomaly_score=anomaly_score)
         record = Prediction(machine_id=machine_id, model_name=name, rul_mean=result["rul_mean"], rul_lower=result["rul_lower"],
-                            rul_upper=result["rul_upper"], rul_std=result["rul_std"], window_size=window, latency_ms=result["latency_ms"],
+                            rul_upper=result["rul_upper"], rul_std=result["rul_std"], anomaly_score=anomaly_score,
+                            window_size=window, latency_ms=result["latency_ms"],
                             failure_probability=info["failure_probability"], severity=info["severity"])
         session.add(record)
         session.flush()

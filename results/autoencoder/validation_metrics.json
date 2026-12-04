@@ -1,0 +1,13 @@
+{
+    "label_definition": "RUL <= 30",
+    "feature_set": "engineered",
+    "window": 30,
+    "positive_rate": 0.15233415233415235,
+    "PR_AUC": 0.8924,
+    "ROC_AUC": 0.9686,
+    "Recall_at_precision_0.80": 0.8145161290322581,
+    "Precision_at_selected_threshold": 0.8003169572107766,
+    "Selected_threshold": 0.0008096845704130828,
+    "threshold_source": "validation_precision_0.80",
+    "samples_evaluated": 4070
+}
