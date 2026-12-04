@@ -157,18 +157,31 @@ def raw_window_to_features(window, artifacts, min_rows=1, window_size=WINDOW):
     return _row_to_feature_vector(scaled, scale_columns, sensor_columns, order, window_size=window_size)
 
 
-def raw_window_to_sequence(window, artifacts, seq_len=WINDOW, window_size=WINDOW, **kwargs):
+def raw_window_to_sequence(
+    window,
+    artifacts,
+    seq_len=WINDOW,
+    window_size=WINDOW,
+    allow_short: bool = False,
+    **kwargs,
+):
     """Build a (seq_len, num_features) float32 sequence for DL models (LSTM, GRU, 1D-CNN).
 
     Each step in the sequence uses a full `window_size` rolling history, so the API
-    must provide at least `seq_len + window_size - 1` (59) raw cycles to match
-    offline training features exactly.
+    requires at least `seq_len + window_size - 1` (59) raw cycles by default to match
+    offline training features exactly. When `allow_short=True` (e.g. evaluating short
+    test engines with < 59 cycles), earlier cycles are left-padded with the first cycle.
     """
     if "window" in kwargs and kwargs["window"] is not None:
         window_size = kwargs["window"]
     required_rows = seq_len + window_size - 1
     trimmed = window.tail(required_rows)
-    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=required_rows)
+    min_rows = 1 if allow_short else required_rows
+    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=min_rows)
+    if allow_short and len(scaled) < required_rows:
+        pad_count = required_rows - len(scaled)
+        pad_df = pd.concat([scaled.iloc[[0]]] * pad_count, ignore_index=True)
+        scaled = pd.concat([pad_df, scaled], ignore_index=True)
     sensor_columns = get_sensor_columns(scaled)
     order = artifacts["model_feature_columns"]
     steps = []

@@ -12,11 +12,13 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.alert_logic import ANOMALY_RUL, failure_probability
 from src.config import EVALUATION_DIR, MODELS_DIR, processed_path
 from src.features import WINDOW, create_features, create_windows
 from src.latency import measure_latency
 from src.report import AE_KEY, load_report, save_report, write_csv
 from src.rul import XGBoostRULModel, SequenceRULTrainer
+from src.serving import load_artifacts, raw_window_to_features, raw_window_to_sequence
 
 OUTPUT_DIR = EVALUATION_DIR
 
@@ -39,14 +41,40 @@ def seeded_predict(model, X):
     return model.predict_with_uncertainty(X)
 
 
+def calculate_calibration(y_true, y_pred, rul_std, horizon=ANOMALY_RUL, n_bins=5):
+    """Brier score and reliability curve bins for failure probability P(RUL <= 30)."""
+    y_bin = (y_true <= horizon).astype(np.float64)
+    probs = np.array(
+        [failure_probability(float(m), float(s), horizon=horizon) for m, s in zip(y_pred, rul_std)],
+        dtype=np.float64,
+    )
+    brier = float(np.mean((probs - y_bin) ** 2))
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    reliability = []
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        mask = (probs >= lo) & (probs <= hi if i == n_bins - 1 else probs < hi)
+        if np.any(mask):
+            reliability.append(
+                {
+                    "bin": f"{lo:.1f}-{hi:.1f}",
+                    "count": int(np.sum(mask)),
+                    "mean_pred_prob": round(float(np.mean(probs[mask])), 4),
+                    "observed_freq": round(float(np.mean(y_bin[mask])), 4),
+                }
+            )
+    return round(brier, 4), reliability
+
+
 def calculate_metrics(y_true, predictions):
-    """Calculate regression and 90% prediction interval metrics."""
+    """Calculate regression, 90% prediction interval, and failure probability calibration metrics."""
 
     y_pred = predictions["rul_mean"]
     lower = predictions["rul_lower"]
     upper = predictions["rul_upper"]
+    std = predictions.get("rul_std")
 
-    return {
+    metrics = {
         "RMSE": round(
             float(np.sqrt(mean_squared_error(y_true, y_pred))), 4
         ),
@@ -61,6 +89,11 @@ def calculate_metrics(y_true, predictions):
         ),
         "Samples": int(len(y_true)),
     }
+    if std is not None:
+        brier, reliability = calculate_calibration(y_true, y_pred, std)
+        metrics["Brier_Score"] = brier
+        metrics["Reliability_Curve"] = reliability
+    return metrics
 
 
 def load_split(name):
@@ -81,10 +114,39 @@ def load_split(name):
         raise ValueError(f"No sequences generated for {name}")
 
     return {
+        "processed": data,
         "meta": meta,
         "X": X,
         "y": y.to_numpy(dtype=np.float32),
     }
+
+
+def _evaluate_short_test_engines(model_name, model, test_processed):
+    """Evaluate test engines with fewer than 59 cycles via serving allow_short padding."""
+    artifacts = load_artifacts()
+    order = artifacts["model_feature_columns"]
+    min_dl_rows = 2 * WINDOW - 1  # 59 cycles
+
+    short_X, short_y = [], []
+    for _, group in test_processed.groupby("unit_id", sort=False):
+        if len(group) < min_dl_rows:
+            group_sorted = group.sort_values("cycle")
+            short_y.append(float(group_sorted["RUL"].iloc[-1]))
+            if model_name == "xgboost":
+                vec = raw_window_to_features(group_sorted, artifacts, min_rows=1, window_size=WINDOW)
+                short_X.append([vec[col] for col in order])
+            else:
+                seq = raw_window_to_sequence(
+                    group_sorted, artifacts, seq_len=WINDOW, window_size=WINDOW, allow_short=True
+                )
+                short_X.append(seq)
+
+    if not short_X:
+        return None
+    X_short = np.asarray(short_X, dtype=np.float32)
+    y_short = np.asarray(short_y, dtype=np.float32)
+    preds = seeded_predict(model, X_short)
+    return calculate_metrics(y_short, preds)
 
 
 def evaluate_model(model_name, validation, test):
@@ -123,10 +185,7 @@ def evaluate_model(model_name, validation, test):
         .index.to_numpy()
     )
 
-    if model_name == "xgboost":
-        last_predictions = seeded_predict(model, X_test[last_indices])
-    else:
-        last_predictions = seeded_predict(model, X_test[last_indices])
+    last_predictions = seeded_predict(model, X_test[last_indices])
 
     results = {
         "validation": calculate_metrics(
@@ -143,6 +202,10 @@ def evaluate_model(model_name, validation, test):
             lambda row: seeded_predict(model, row), X_test[:1]
         ),
     }
+
+    short_metrics = _evaluate_short_test_engines(model_name, model, test["processed"])
+    if short_metrics is not None:
+        results["test_short_engines_lt59"] = short_metrics
 
     return results
 
