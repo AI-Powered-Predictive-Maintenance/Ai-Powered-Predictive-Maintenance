@@ -1,0 +1,61 @@
+{
+  "environment": {
+    "python": "3.13.18",
+    "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+    "processor": "x86_64",
+    "numpy": "2.5.3",
+    "cpu_count": 2,
+    "xgboost": "3.4.1",
+    "torch": "2.15.0+cu132",
+    "torch_threads": 2,
+    "device": "cpu"
+  },
+  "runs": 100,
+  "target_ms": 200.0,
+  "results": [
+    {
+      "name": "xgboost",
+      "mc_samples": null,
+      "sequence_build": {
+        "mean_ms": 3.243,
+        "median_ms": 3.074,
+        "p95_ms": 3.99,
+        "max_ms": 4.712
+      },
+      "model": {
+        "mean_ms": 0.714,
+        "median_ms": 0.605,
+        "p95_ms": 1.164,
+        "max_ms": 4.602
+      },
+      "total": {
+        "mean_ms": 4.152,
+        "median_ms": 4.055,
+        "p95_ms": 4.659,
+        "max_ms": 5.346
+      }
+    },
+    {
+      "name": "gru",
+      "mc_samples": 30,
+      "sequence_build": {
+        "mean_ms": 32.913,
+        "median_ms": 29.705,
+        "p95_ms": 47.786,
+        "max_ms": 51.015
+      },
+      "model": {
+        "mean_ms": 41.902,
+        "median_ms": 40.157,
+        "p95_ms": 55.597,
+        "max_ms": 72.381
+      },
+      "total": {
+        "mean_ms": 78.981,
+        "median_ms": 72.073,
+        "p95_ms": 106.672,
+        "max_ms": 116.605
+      }
+    }
+  ]
+}

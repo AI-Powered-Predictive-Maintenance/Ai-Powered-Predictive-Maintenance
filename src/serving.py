@@ -157,16 +157,33 @@ def raw_window_to_features(window, artifacts, min_rows=1, window_size=WINDOW):
     return _row_to_feature_vector(scaled, scale_columns, sensor_columns, order, window_size=window_size)
 
 
-def raw_window_to_sequence(window, artifacts, seq_len=WINDOW, window_size=WINDOW, **kwargs):
+def raw_window_to_sequence(window, artifacts, seq_len=WINDOW, window_size=WINDOW, full_history=False, **kwargs):
     """Build a (seq_len, num_features) float32 sequence for DL models (LSTM, GRU, 1D-CNN).
 
-    Each step in the sequence uses a full `window_size` rolling history, so the API
-    must provide at least `seq_len + window_size - 1` (59) raw cycles to match
-    offline training features exactly.
+    Normal case: each step uses a full `window_size` rolling history, so the API must
+    provide at least `seq_len + window_size - 1` (59) raw cycles.
+
+    Short engines (`full_history=True`): when `window` holds the machine's COMPLETE history
+    from its first cycle but has fewer than 59 rows (at least `seq_len`), the early steps use
+    the shorter history that exists, exactly like offline training (`create_features` uses
+    `min_periods=1`, so the first rows of every engine also see fewer than 30 cycles). The
+    result is therefore identical to the offline windows used for the test RMSE. Only valid
+    when the frame really starts at the engine's first cycle; the API passes this flag only
+    when the database holds fewer cycles than it asked for.
     """
     if "window" in kwargs and kwargs["window"] is not None:
         window_size = kwargs["window"]
     required_rows = seq_len + window_size - 1
+    if full_history and seq_len <= len(window) < required_rows:
+        scaled, scale_columns = _raw_to_scaled(window, artifacts, min_rows=seq_len)
+        sensor_columns = get_sensor_columns(scaled)
+        order = artifacts["model_feature_columns"]
+        steps = []
+        for end_idx in range(len(scaled) - seq_len + 1, len(scaled) + 1):
+            slice_df = scaled.iloc[max(0, end_idx - window_size) : end_idx]
+            vec = _row_to_feature_vector(slice_df, scale_columns, sensor_columns, order, window_size=window_size)
+            steps.append([vec[column] for column in order])
+        return np.asarray(steps, dtype=np.float32)
     trimmed = window.tail(required_rows)
     scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=required_rows)
     sensor_columns = get_sensor_columns(scaled)

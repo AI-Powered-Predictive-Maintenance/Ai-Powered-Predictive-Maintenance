@@ -145,7 +145,8 @@ def raise_alert_if_needed(session, machine: Machine, record: Prediction, previou
     """Creates the ALERTS row and its first ALERT_STATUS_HISTORY row in the caller's transaction."""
     if not logic.next_alert_needed(previous_severity, record.severity):
         return None
-    record.explanation_ref = f"shap/xgboost/{record.id}"
+    record.explanation_ref = (f"shap/xgboost/{record.id}" if record.model_name == "xgboost"
+                              else f"ig/{record.model_name}/{record.id}")
     message = logic.alert_message(machine.name or machine.id, record.rul_mean, record.rul_lower, record.rul_upper,
                                   record.failure_probability or 0.0, record.severity)
     alert = Alert(machine_id=machine.id, prediction_id=record.id, severity=record.severity, status="new", message=message)
@@ -293,15 +294,27 @@ def register(app, prefix: str):
 
     # ---- explanations (FR-UI-02) ---------------------------------------------------------
     @app.get(prefix + "/predictions/{prediction_id}/explanation", tags=["xai"])
-    def explanation(request: Request, prediction_id: int, method: Literal["shap", "lime"] = "shap", top_k: int = Query(3, ge=1, le=200),
+    def explanation(request: Request, prediction_id: int, method: Literal["ig", "shap", "lime"] | None = None,
+                    top_k: int = Query(3, ge=1, le=200),
                     session=Depends(get_session), service=Depends(get_model_service), _=Depends(require_role("engineer"))):
+        """Default method: Integrated Gradients on the model that made the prediction (GRU), so the
+        explanation is about the RUL the user sees. SHAP / LIME explain the XGBoost baseline and
+        say so in `explained_model`."""
         record = session.get(Prediction, prediction_id)
         if record is None:
             raise ApiError("PREDICTION_NOT_FOUND", f"prediction {prediction_id} not found", 404)
-        from .xai_service import build_vector, get_explainer  # lazy: needs xgboost + shap
-        frame = window_frame(session, service, record.machine_id, record.window_size or 30, end=record.created_at)
-        out = get_explainer(request.app, service).explain(build_vector(frame, service), method=method, top_k=top_k)
-        return dict(out, prediction_id=prediction_id)
+        from .xai_service import build_sequence, build_vector, get_explainer, get_ig_explainer  # lazy: needs xgboost + shap
+        sequence_model = record.model_name != "xgboost"
+        method = method or ("ig" if sequence_model else "shap")
+        window = record.window_size or 30
+        frame = window_frame(session, service, record.machine_id, window, end=record.created_at)
+        if method == "ig":
+            name = record.model_name if sequence_model else service.default_model
+            out = get_ig_explainer(request.app, service, name).explain(
+                build_sequence(frame, service, full_history=len(frame) < window), top_k=top_k)
+        else:
+            out = get_explainer(request.app, service).explain(build_vector(frame, service), method=method, top_k=top_k)
+        return dict(out, prediction_id=prediction_id, prediction_model=record.model_name)
 
     # ---- what-if simulation (FR-UI-04): nothing is stored ----------------------------------
     @app.post(prefix + "/machines/{machine_id}/simulations", tags=["simulation"])
@@ -328,8 +341,10 @@ def register(app, prefix: str):
                 simulated.loc[tail, column] = simulated.loc[tail, column] * value
         thresholds = thresholds_for(session, machine_id)
 
+        full = len(frame) < required_rows(service.default_model)
+
         def view(window):
-            res = service.predict(window)
+            res = service.predict(window, full_history=full)
             prob = logic.failure_probability(res["rul_mean"], res["rul_std"])
             anom = res.get("anomaly_score")
             sev = logic.classify({"rul": res["rul_mean"], "failure_probability": prob, "anomaly_score": anom}, thresholds)

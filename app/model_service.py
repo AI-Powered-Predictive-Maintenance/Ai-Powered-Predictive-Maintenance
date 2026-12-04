@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 import threading
 import time
@@ -16,6 +17,7 @@ if str(SRC_DIR) not in sys.path:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import calibration  # noqa: E402
 from serving import (  # noqa: E402
     ALLOWED_CHANNELS,
     ContractError,
@@ -123,13 +125,17 @@ class ModelService:
         try:
             vector = raw_window_to_features(window, self.artifacts, min_rows=WINDOW)
             ae_features = ae_entry["feature_names"]
-            row = [float(vector.get(col, 0.0)) for col in ae_features]
+            missing = [col for col in ae_features if col not in vector]
+            if missing:  # never score with silently zero-filled features
+                raise KeyError(f"autoencoder features missing from the serving recipe: {missing[:5]}")
+            row = [float(vector[col]) for col in ae_features]
             x = torch.tensor([row], dtype=torch.float32)
             with ae_entry["lock"], torch.no_grad():
                 norm_score = ae_entry["model"].normalized_score(x, ae_entry["threshold"])
                 score_val = float(norm_score.reshape(-1)[0].item())
             return max(0.0, min(1.0, score_val))
-        except Exception:
+        except Exception as exc:  # an anomaly problem must not block the RUL prediction, but it must be visible
+            logging.getLogger(__name__).warning("anomaly score unavailable: %s", exc)
             return None
 
     def get(self, name):
@@ -149,7 +155,13 @@ class ModelService:
         except ModelUnavailable:
             return False
 
-    def predict(self, window, name=None):
+    def predict(self, window, name=None, full_history=False):
+        """Predict RUL (+ calibrated uncertainty and anomaly score) for one machine.
+
+        `full_history=True` means `window` holds every stored cycle of the machine (the API asked
+        for more rows than exist). Sequence models can then predict engines with 30-58 cycles the
+        same way offline training and the test RMSE do (see serving.raw_window_to_sequence).
+        """
         name = name or self.default_model
         entry = self.get(name)
         started = time.perf_counter()
@@ -161,14 +173,20 @@ class ModelService:
                 out = entry["model"].predict_with_uncertainty(batch)
             cycles = WINDOW
         else:
-            sequence = raw_window_to_sequence(window, self.artifacts, seq_len=SEQ_LEN, window_size=WINDOW)
+            sequence = raw_window_to_sequence(window, self.artifacts, seq_len=SEQ_LEN, window_size=WINDOW,
+                                              full_history=full_history)
             with entry["lock"]:
                 out = entry["model"].predict_with_uncertainty(sequence[None, ...])
-            cycles = SEQUENCE_ROWS
+            cycles = min(len(window), SEQUENCE_ROWS)
+        out = calibration.apply(out, name)
         latency_ms = (time.perf_counter() - started) * 1000.0
         result = {key: float(np.asarray(out[key]).reshape(-1)[0]) for key in ("rul_mean", "rul_std", "rul_lower", "rul_upper")}
         result["rul_lower"] = min(result["rul_lower"], result["rul_mean"])
         result["rul_upper"] = max(result["rul_upper"], result["rul_mean"])
+        if "rul_std_raw" in out:
+            result["rul_std_raw"] = float(np.asarray(out["rul_std_raw"]).reshape(-1)[0])
+        result["calibrated"] = bool(out.get("calibrated", False))
+        result["short_history"] = bool(name != "xgboost" and len(window) < SEQUENCE_ROWS)
         result["latency_ms"] = round(latency_ms, 2)
         result["cycles_used"] = cycles
         result["out_of_training_range"] = out_of_training_range(window, self.artifacts)
