@@ -185,7 +185,12 @@ def raw_window_to_sequence(window, artifacts, seq_len=WINDOW, window_size=WINDOW
             steps.append([vec[column] for column in order])
         return np.asarray(steps, dtype=np.float32)
     trimmed = window.tail(required_rows)
-    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=required_rows)
+    min_rows = 1 if allow_short else required_rows
+    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=min_rows)
+    if allow_short and len(scaled) < required_rows:
+        pad_count = required_rows - len(scaled)
+        pad_df = pd.concat([scaled.iloc[[0]]] * pad_count, ignore_index=True)
+        scaled = pd.concat([pad_df, scaled], ignore_index=True)
     sensor_columns = get_sensor_columns(scaled)
     order = artifacts["model_feature_columns"]
     steps = []

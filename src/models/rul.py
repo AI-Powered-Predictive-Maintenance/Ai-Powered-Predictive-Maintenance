@@ -45,6 +45,7 @@ class XGBoostRULModel:
         self.upper_model = xgb.XGBRegressor(
             objective="reg:quantileerror", quantile_alpha=0.95, **self.params
         )
+        self.conformal_q: float = 0.0
 
     def fit(self, X_train: np.ndarray, y_train: np.ndarray, X_val=None, y_val=None):
         eval_set = [(X_val, y_val)] if X_val is not None and y_val is not None else None
@@ -53,13 +54,24 @@ class XGBoostRULModel:
         self.upper_model.fit(X_train, y_train, eval_set=eval_set, verbose=False)
         return self
 
+    def calibrate_conformal(self, X_cal: np.ndarray, y_cal: np.ndarray, alpha: float = 0.10) -> float:
+        """Split-conformalized quantile regression (CQR) adjustment for exact target coverage."""
+        mean_pred = self.predict(X_cal)
+        low_pred = np.minimum(np.clip(self.lower_model.predict(X_cal), 0.0, 125.0), mean_pred)
+        high_pred = np.maximum(np.clip(self.upper_model.predict(X_cal), 0.0, 125.0), mean_pred)
+        scores = np.maximum(low_pred - y_cal, y_cal - high_pred)
+        n = len(scores)
+        q_level = min(1.0, np.ceil((n + 1) * (1.0 - alpha)) / n)
+        self.conformal_q = float(np.quantile(scores, q_level))
+        return self.conformal_q
+
     def predict(self, X: np.ndarray) -> np.ndarray:
         return np.clip(self.point_model.predict(X), 0.0, 125.0)
 
     def predict_with_uncertainty(self, X: np.ndarray) -> dict[str, np.ndarray]:
         mean_pred = self.predict(X)
-        low_pred = np.clip(self.lower_model.predict(X), 0.0, 125.0)
-        high_pred = np.clip(self.upper_model.predict(X), 0.0, 125.0)
+        low_pred = np.clip(self.lower_model.predict(X) - self.conformal_q, 0.0, 125.0)
+        high_pred = np.clip(self.upper_model.predict(X) + self.conformal_q, 0.0, 125.0)
         # Ensure monotonicity: lower <= mean <= upper
         lower = np.minimum(low_pred, mean_pred)
         upper = np.maximum(high_pred, mean_pred)
@@ -92,6 +104,7 @@ class XGBoostRULModel:
             "format": "xgboost_json_bundle",
             "params": init_params,
             "quantiles": [0.05, 0.95],
+            "conformal_q": float(self.conformal_q),
             "files": {
                 "point": point_file,
                 "lower": lower_file,
@@ -109,6 +122,7 @@ class XGBoostRULModel:
 
         init_params = {k: v for k, v in manifest.get("params", {}).items() if k != "n_jobs"}
         obj = XGBoostRULModel(**init_params)
+        obj.conformal_q = float(manifest.get("conformal_q", 0.0))
         obj.point_model.load_model(str(parent / files["point"]))
         obj.lower_model.load_model(str(parent / files["lower"]))
         obj.upper_model.load_model(str(parent / files["upper"]))
@@ -223,10 +237,11 @@ class DLTrainConfig:
     patience: int = 6
     mc_samples: int = 30
     seed: int = 42
+    conformal_scale: float = 1.645
 
 
 class SequenceRULTrainer:
-    """Wrapper for training, saving, and MC-Dropout uncertainty inference."""
+    """Wrapper for training, saving, and calibrated MC-Dropout uncertainty inference."""
 
     def __init__(self, config: DLTrainConfig):
         import torch
@@ -300,6 +315,33 @@ class SequenceRULTrainer:
             self.model.load_state_dict(best_state)
         return self
 
+    def _mc_raw(self, X: np.ndarray, n_samples: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        import torch
+
+        samples_count = n_samples or self.config.mc_samples
+        with torch.no_grad():
+            self.model.train()  # keep Dropout active at test time
+            xb = torch.tensor(X, dtype=torch.float32, device=self.device)
+            mc_preds = np.stack(
+                [np.clip(self.model(xb).cpu().numpy(), 0.0, 125.0) for _ in range(samples_count)],
+                axis=0,
+            )
+            self.model.eval()
+        return mc_preds.mean(axis=0), mc_preds.std(axis=0)
+
+    def calibrate_conformal(
+        self, X_cal: np.ndarray, y_cal: np.ndarray, alpha: float = 0.10, n_samples: int | None = None
+    ) -> float:
+        """Split-conformal normalized residual calibration on a held-out calibration set."""
+        mean_pred, std_pred = self._mc_raw(X_cal, n_samples=n_samples)
+        denom = np.maximum(std_pred, 1.0)
+        scores = np.abs(y_cal - mean_pred) / denom
+        n = len(scores)
+        q_level = min(1.0, np.ceil((n + 1) * (1.0 - alpha)) / n)
+        scale = float(np.quantile(scores, q_level))
+        self.config.conformal_scale = round(scale, 4)
+        return self.config.conformal_scale
+
     def predict(self, X: np.ndarray) -> np.ndarray:
         import torch
 
@@ -310,30 +352,19 @@ class SequenceRULTrainer:
             return np.clip(preds, 0.0, 125.0)
 
     def predict_with_uncertainty(self, X: np.ndarray, n_samples: int | None = None) -> dict[str, np.ndarray]:
-        """Estimate predictive mean and epistemic uncertainty via Monte Carlo Dropout."""
-        import torch
-
-        samples_count = n_samples or self.config.mc_samples
-        with torch.no_grad():
-            self.model.train()  # keep Dropout active at test time
-            xb = torch.tensor(X, dtype=torch.float32, device=self.device)
-
-            mc_preds = np.stack(
-                [np.clip(self.model(xb).cpu().numpy(), 0.0, 125.0) for _ in range(samples_count)],
-                axis=0,
-            )
-            mean_pred = mc_preds.mean(axis=0)
-            std_pred = mc_preds.std(axis=0)
-            # 90% confidence interval (z = 1.645)
-            lower = np.clip(mean_pred - 1.645 * std_pred, 0.0, 125.0)
-            upper = np.clip(mean_pred + 1.645 * std_pred, 0.0, 125.0)
-            self.model.eval()
-            return {
-                "rul_mean": mean_pred,
-                "rul_std": std_pred,
-                "rul_lower": lower,
-                "rul_upper": upper,
-            }
+        """Estimate predictive mean and conformal-calibrated epistemic uncertainty."""
+        mean_pred, std_pred = self._mc_raw(X, n_samples=n_samples)
+        scale = float(getattr(self.config, "conformal_scale", 1.645))
+        eff_std = np.maximum(std_pred, 1.0) if scale != 1.645 else std_pred
+        lower = np.clip(mean_pred - scale * eff_std, 0.0, 125.0)
+        upper = np.clip(mean_pred + scale * eff_std, 0.0, 125.0)
+        calibrated_std = (upper - lower) / (2.0 * 1.645)
+        return {
+            "rul_mean": mean_pred,
+            "rul_std": calibrated_std,
+            "rul_lower": lower,
+            "rul_upper": upper,
+        }
 
     def save(self, path: str):
         import torch
@@ -352,7 +383,9 @@ class SequenceRULTrainer:
         import torch
 
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
-        trainer = SequenceRULTrainer(DLTrainConfig(**ckpt["config"]))
+        cfg_dict = dict(ckpt["config"])
+        cfg_dict.setdefault("conformal_scale", 1.645)
+        trainer = SequenceRULTrainer(DLTrainConfig(**cfg_dict))
         trainer.model.load_state_dict(ckpt["state_dict"])
         trainer.history = ckpt.get("history", [])
         trainer.model.eval()
