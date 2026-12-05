@@ -1,8 +1,5 @@
 import json
-<<<<<<< HEAD
 import logging
-=======
->>>>>>> origin/main
 import sys
 import threading
 import time
@@ -128,25 +125,17 @@ class ModelService:
         try:
             vector = raw_window_to_features(window, self.artifacts, min_rows=WINDOW)
             ae_features = ae_entry["feature_names"]
-<<<<<<< HEAD
             missing = [col for col in ae_features if col not in vector]
             if missing:  # never score with silently zero-filled features
                 raise KeyError(f"autoencoder features missing from the serving recipe: {missing[:5]}")
             row = [float(vector[col]) for col in ae_features]
-=======
-            row = [float(vector.get(col, 0.0)) for col in ae_features]
->>>>>>> origin/main
             x = torch.tensor([row], dtype=torch.float32)
             with ae_entry["lock"], torch.no_grad():
                 norm_score = ae_entry["model"].normalized_score(x, ae_entry["threshold"])
                 score_val = float(norm_score.reshape(-1)[0].item())
             return max(0.0, min(1.0, score_val))
-<<<<<<< HEAD
         except Exception as exc:  # an anomaly problem must not block the RUL prediction, but it must be visible
             logging.getLogger(__name__).warning("anomaly score unavailable: %s", exc)
-=======
-        except Exception:
->>>>>>> origin/main
             return None
 
     def get(self, name):
