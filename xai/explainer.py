@@ -10,7 +10,10 @@ GET /predictions/{prediction_id}/explanation?method=shap|lime&top_k=3:
 `base_value + sum(all contributions) == model_output` holds for both methods, so the UI
 can draw the same bar and waterfall charts whatever the method.
 
-* SHAP (primary, Stage 4 design decision): exact TreeSHAP on the XGBoost point model.
+* Integrated Gradients (IG, Sundararajan et al. 2017) on the GRU: explains the SAME model that
+  produces the RUL shown to the user. Gradients are taken with dropout off; attributions are
+  summed over the 30 time steps so every feature gets one contribution.
+* SHAP: exact TreeSHAP on the XGBoost baseline (a surrogate view; labelled as such).
 * LIME (comparison): a local linear surrogate in the style of Ribeiro et al. (2016).
   Samples are drawn around the instance in standardised feature space, weighted by an
   exponential kernel, and fitted with weighted ridge regression. With z = (x - mean) / std of
@@ -26,6 +29,8 @@ import numpy as np
 
 SHAP_LABEL = "XGBoost baseline (TreeSHAP)"
 LIME_LABEL = "XGBoost baseline (LIME local surrogate)"
+IG_LABEL = "GRU production model (Integrated Gradients)"
+METHODS = ("ig", "shap", "lime")
 
 
 def _package(method: str, label: str, features: list[str], x: np.ndarray, values: np.ndarray,
@@ -111,3 +116,53 @@ class RULExplainer:
         if method == "lime":
             return self.lime(x, top_k)
         raise ValueError("method must be 'shap' or 'lime'")
+
+
+class SequenceIGExplainer:
+    """Integrated Gradients for the GRU / LSTM / 1D-CNN RUL model (input shape (30, 62)).
+
+    attribution_f = sum over time steps of (x - x0) * mean_alpha dF/dx at x0 + alpha (x - x0)
+
+    The baseline x0 is the average training input (each feature's training mean, repeated over
+    the 30 steps), so `base_value` is the RUL of an "average engine", the same idea as the
+    SHAP base value. By the completeness property base_value + sum(contributions) ~= model output;
+    the remaining gap is reported as `completeness_gap`.
+    """
+
+    def __init__(self, sequence_model, feature_names: list[str], feature_means: np.ndarray,
+                 seq_len: int = 30, steps: int = 64):
+        self.model = sequence_model  # torch nn.Module returning (batch,) RUL
+        self.features = list(feature_names)
+        self.baseline = np.tile(np.asarray(feature_means, dtype="float32").reshape(1, -1), (seq_len, 1))
+        self.steps = int(steps)
+
+    def _forward(self, torch, batch):
+        return torch.clamp(self.model(batch), 0.0, 125.0)
+
+    def explain(self, sequence: np.ndarray, method: str = "ig", top_k: int | None = 3) -> dict:
+        if method != "ig":
+            raise ValueError("SequenceIGExplainer only supports method='ig'")
+        import torch
+
+        x = torch.tensor(np.asarray(sequence, dtype="float32")[None, ...])
+        x0 = torch.tensor(self.baseline[None, ...])
+        alphas = torch.linspace(0.0, 1.0, self.steps + 1)[1:].view(-1, 1, 1)
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            path = (x0 + alphas * (x - x0)).requires_grad_(True)
+            with torch.backends.cudnn.flags(enabled=False):
+                out = self._forward(torch, path)
+                grads = torch.autograd.grad(out.sum(), path)[0]
+            with torch.no_grad():
+                f_x = float(self._forward(torch, x)[0])
+                f_0 = float(self._forward(torch, x0)[0])
+        finally:
+            self.model.train(was_training)
+        attributions = ((x - x0)[0] * grads.mean(dim=0)).detach().numpy()   # (30, 62)
+        values = attributions.sum(axis=0)
+        gap = f_x - (f_0 + float(values.sum()))
+        last_step = np.asarray(sequence, dtype="float32")[-1]
+        return _package("ig", IG_LABEL, self.features, last_step, values, f_0, top_k,
+                        extra={"model_prediction": round(f_x, 3), "completeness_gap": round(gap, 3),
+                               "note": "GRU with dropout off; the displayed RUL is the MC-dropout mean, so it can differ slightly."})

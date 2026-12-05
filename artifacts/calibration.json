@@ -1,0 +1,24 @@
+{
+  "created_at": "2026-12-04T19:38:48+00:00",
+  "method": "sigma_cal = k * max(std, 1), k minimises the log loss of P(RUL<=30); interval = mu +/- q * sigma_cal with a conformal q. GRU: k and q from 5-fold cross-validated out-of-fold predictions on the 80 training engines. XGBoost: k from validation; q = null keeps the quantile-model interval.",
+  "models": {
+    "gru": {
+      "prob_std_scale": 0.9057,
+      "conformal_q": 2.1004,
+      "alpha": 0.1,
+      "horizon": 30.0,
+      "std_floor": 1.0,
+      "fitted_on": "5-fold cross-validated OOF predictions on the training engines (14241 windows)"
+    },
+    "xgboost": {
+      "prob_std_scale": 0.743,
+      "conformal_q": null,
+      "alpha": 0.1,
+      "horizon": 30.0,
+      "std_floor": 1.0,
+      "fitted_on": "validation engines (3490 windows); interval = quantile models (not changed)"
+    }
+  },
+  "gru_method": "5-fold cross-validated (out-of-fold, training engines)",
+  "updated_at": "2026-12-05T15:39:47+00:00"
+}

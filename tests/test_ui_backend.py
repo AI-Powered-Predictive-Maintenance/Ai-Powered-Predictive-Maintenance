@@ -50,7 +50,7 @@ def test_tc09_predictions_are_consistent(backend):
     for p in preds:
         assert 0 <= p["rul_low"] <= p["rul"] + 1e-6 <= p["rul_high"] + 2e-6 <= 125 + 2e-6
         assert 0.0 <= p["failure_probability"] <= 1.0
-        assert p["anomaly_score"] is None  # Autoencoder not integrated yet
+        assert p["anomaly_score"] is None or 0.0 <= p["anomaly_score"] <= 1.0  # autoencoder (FR-AI-03)
 
 
 def test_tc10_severity_uses_thresholds(backend):
@@ -62,7 +62,8 @@ def test_tc10_severity_uses_thresholds(backend):
 
 def test_tc06_shap_is_additive(backend):
     pid = backend.get_machine(31)["latest_prediction"]["prediction_id"]
-    exp = backend.get_explanation(pid, top_k=3)
+    exp = backend.get_explanation(pid, method="shap", top_k=3)
+    assert exp["explained_model"].startswith("XGBoost")  # labelled: SHAP explains the baseline
     assert len(exp["contributions"]) == 3
     total = exp["base_value"] + sum(c["contribution"] for c in exp["all_contributions"])
     assert total == pytest.approx(exp["model_output"], abs=0.05)
@@ -70,6 +71,16 @@ def test_tc06_shap_is_additive(backend):
     row = backend.features[(backend.features.unit_id == unit) & (backend.features.cycle == cycle)]
     xgb_pred = float(backend.xgb.point_model.predict(row[backend.feature_order].to_numpy("float32"))[0])
     assert exp["model_output"] == pytest.approx(xgb_pred, abs=0.05)
+
+
+def test_tc06_default_explanation_is_integrated_gradients_on_the_gru(backend):
+    """Reviewer item: the displayed RUL comes from the GRU, so the default explanation must too."""
+    pid = backend.get_machine(31)["latest_prediction"]["prediction_id"]
+    exp = backend.get_explanation(pid, top_k=3)
+    assert exp["method"] == "ig" and exp["explained_model"].startswith("GRU")
+    assert len(exp["contributions"]) == 3
+    total = exp["base_value"] + sum(c["contribution"] for c in exp["all_contributions"])
+    assert total == pytest.approx(exp["model_prediction"], abs=0.5)  # completeness of IG
 
 
 def test_tc11_simulation_without_changes_has_zero_delta(backend):

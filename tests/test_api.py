@@ -268,15 +268,48 @@ def test_sequence_models_receive_30x62_input(client, admin, engineer):
     service = client.app.state.model_service
     service._models["gru"] = {"model": fake, "lock": threading.Lock()}
     create_machine(client, admin)
-    ingest(client, engineer, "m-1", 58)
+    ingest(client, engineer, "m-1", 20)
+    too_short = client.post("/api/v1/machines/m-1/predictions?model=gru", headers=engineer)
+    assert too_short.status_code == 422
+    assert too_short.json()["error"]["code"] == "INSUFFICIENT_DATA"
+    ingest(client, engineer, "m-1", 58, skip=20)
     short = client.post("/api/v1/machines/m-1/predictions?model=gru", headers=engineer)
-    assert short.status_code == 422
-    assert short.json()["error"]["code"] == "INSUFFICIENT_DATA"
+    assert short.status_code == 200, short.text  # 30-58 cycles: whole history, like offline training
+    assert short.json()["cycles_used"] == 58 and short.json()["short_history"] is True
     ingest(client, engineer, "m-1", 70, skip=58)
     response = client.post("/api/v1/machines/m-1/predictions?model=gru", headers=engineer)
     assert response.status_code == 200, response.text
-    assert response.json()["cycles_used"] == 59
-    assert fake.shapes == [(1, 30, 62)]
+    assert response.json()["cycles_used"] == 59 and response.json()["short_history"] is False
+    assert fake.shapes == [(1, 30, 62), (1, 30, 62)]
+
+
+def test_prediction_returns_anomaly_score_matching_the_autoencoder(client, admin, engineer):
+    """Reviewer item: anomaly_score was always null. It must be served, in [0, 1], and equal the
+    autoencoder run offline on the same 30 cycles (no silently zero-filled features)."""
+    import json as _json
+
+    import torch
+    from anomaly_detection.autoencoder import Autoencoder
+    from serving import load_artifacts, raw_window_to_features
+
+    ae_dir = ROOT / "results" / "autoencoder"
+    if not (ae_dir / "autoencoder.pt").is_file():
+        pytest.skip("autoencoder not trained")
+    create_machine(client, admin)
+    frame = ingest(client, engineer, "m-1", 40)
+    body = client.post("/api/v1/machines/m-1/predictions", headers=engineer).json()
+    assert body["anomaly_score"] is not None and 0.0 <= body["anomaly_score"] <= 1.0
+
+    config = _json.loads((ae_dir / "config.json").read_text())
+    names = _json.loads((ae_dir / "feature_names.json").read_text())
+    vector = raw_window_to_features(frame[CHANNELS], load_artifacts(ROOT / "artifacts"), min_rows=30)
+    assert set(names) <= set(vector)
+    model = Autoencoder(config["input_dim"], config["latent_dim"])
+    model.load_state_dict(torch.load(ae_dir / "autoencoder.pt", map_location="cpu"))
+    expected = float(model.normalized_score(torch.tensor([[vector[n] for n in names]]), config["threshold"])[0])
+    assert body["anomaly_score"] == pytest.approx(expected, abs=1e-3)
+    history = client.get("/api/v1/machines/m-1/predictions", headers=engineer).json()["items"][0]
+    assert history["anomaly_score"] == pytest.approx(body["anomaly_score"], abs=1e-6)
 
 
 def test_models_endpoint(client, engineer):

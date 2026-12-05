@@ -189,7 +189,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("VALIDATION_ERROR", f"unknown model {name!r}; choose one of {sorted(MODEL_FILES)}", 422)
         window = int(window_size) if window_size else required_rows(name)
         frame = ops.window_frame(session, service, machine_id, window)
-        result = service.predict(frame, name)
+        # Fewer rows than requested = the frame is the machine's whole history (a short engine).
+        result = service.predict(frame, name, full_history=len(frame) < window)
         anomaly_score = result.get("anomaly_score")
         info = ops.assess(session, machine_id, result["rul_mean"], result["rul_std"], anomaly_score=anomaly_score)
         record = Prediction(machine_id=machine_id, model_name=name, rul_mean=result["rul_mean"], rul_lower=result["rul_lower"],

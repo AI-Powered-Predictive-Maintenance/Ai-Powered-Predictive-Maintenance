@@ -11,10 +11,13 @@ UI code does not care which backend it talks to. Nothing here is fake data:
   dropout, which gives rul_low / rul_high (90 % interval).
 * failure_probability = P(true RUL <= 30 cycles) under a normal approximation of the
   MC-dropout distribution (30 cycles is the anomaly label used in Stages 3-4).
-* Explanations come from xai/explainer.py: exact TreeSHAP (and a LIME local surrogate for
-  comparison) on the XGBoost baseline (models/xgboost_rul_*.json) for the same 62 features,
-  because SHAP on the GRU is too slow for an interactive UI.
-* anomaly_score is None: the Autoencoder (FR-AI-03) is not integrated yet.
+* The 90 % interval and the std behind failure_probability are calibrated on the validation
+  engines (src/calibration.py, artifacts/calibration.json).
+* Explanations come from xai/explainer.py: Integrated Gradients on the GRU itself (default,
+  so the explanation matches the displayed RUL), plus exact TreeSHAP and a LIME surrogate on
+  the XGBoost baseline for comparison (labelled as XGBoost).
+* anomaly_score comes from the Autoencoder (src/anomaly.py, results/autoencoder/); it is None
+  only when the autoencoder has not been trained.
 
 UI state that the backend would keep in PostgreSQL (alert status history, thresholds,
 threshold changes, maintenance actions) is kept in data/ui_state/state.json.
@@ -45,6 +48,8 @@ from alert_logic import (ANOMALY_RUL, SEVERITY_RANK, classify as classify_severi
                          validate_threshold)
 from preprocessing import load_data, RUL_CAP  # noqa: E402
 from serving import load_artifacts  # noqa: E402
+import calibration  # noqa: E402
+from anomaly import AnomalyScorer  # noqa: E402
 
 CACHE_DIR = ROOT / "data" / "ui_cache"
 STATE_FILE = ROOT / "data" / "ui_state" / "state.json"
@@ -61,6 +66,9 @@ DEFAULT_THRESHOLDS = [
     # higher probability is worse
     {"threshold_id": 2, "machine_id": None, "sensor_type": None, "metric": "failure_probability",
      "warning_value": 0.30, "critical_value": 0.60},
+    # higher anomaly score is worse (0.5 = autoencoder operating threshold)
+    {"threshold_id": 3, "machine_id": None, "sensor_type": None, "metric": "anomaly_score",
+     "warning_value": 0.60, "critical_value": 0.85},
 ]
 
 
@@ -99,6 +107,8 @@ class LocalBackend:
         self._gru = None
         self._xgb = None
         self._explainer = None
+        self._ig = None
+        self.anomaly = AnomalyScorer.try_load()
         self.predictions = self._load_or_build_predictions()
         self._state = self._load_state()
         self._rebuild_alerts()
@@ -129,11 +139,27 @@ class LocalBackend:
                                            bg[self.feature_order].to_numpy(dtype="float32"))
         return self._explainer
 
+    @property
+    def ig_explainer(self):
+        """Integrated Gradients on the GRU (the model behind the displayed RUL)."""
+        if self._ig is None:
+            from xai.explainer import SequenceIGExplainer
+            train_path = self.root / "data" / "features" / "train_features.csv"
+            bg = pd.read_csv(train_path, usecols=self.feature_order) if train_path.is_file() else self.features
+            self._ig = SequenceIGExplainer(self.gru.model, self.feature_order,
+                                           bg[self.feature_order].mean().to_numpy(dtype="float32"), seq_len=WINDOW)
+        return self._ig
+
     def _mc_predict(self, sequences: np.ndarray) -> dict[str, np.ndarray]:
         import torch
         model = self.gru  # load first: loading re-seeds torch
         torch.manual_seed(0)  # reproducible MC-dropout samples
-        return model.predict_with_uncertainty(sequences, n_samples=MC_SAMPLES)
+        return calibration.apply(model.predict_with_uncertainty(sequences, n_samples=MC_SAMPLES), "gru")
+
+    def _anomaly_scores(self, feats: pd.DataFrame):
+        if self.anomaly is None:
+            return [None] * len(feats)
+        return [round(float(v), 4) for v in self.anomaly.score_vectors(feats[self.anomaly.features].to_numpy("float32"))]
 
     # ------------------------------------------------------------------ data prep
     def _scale(self, raw_unit: pd.DataFrame) -> pd.DataFrame:
@@ -160,7 +186,8 @@ class LocalBackend:
 
     def _model_fingerprint(self) -> str:
         h = hashlib.sha1()
-        for p in (GRU_PATH, self.root / "data" / "features" / "test_features.csv"):
+        for p in (GRU_PATH, self.root / "data" / "features" / "test_features.csv", calibration.CALIBRATION_PATH,
+                  self.root / "results" / "autoencoder" / "config.json"):
             if p.is_file():
                 h.update(str(p.stat().st_size).encode())
                 h.update(str(int(p.stat().st_mtime)).encode())
@@ -177,10 +204,11 @@ class LocalBackend:
         for unit, feats in self.features.sort_values(["unit_id", "cycle"]).groupby("unit_id"):
             seqs, ends = self._sequences_for_unit(feats)
             res = self._mc_predict(seqs)
+            anomaly = self._anomaly_scores(feats.iloc[WINDOW - 1:])
             for i, cyc in enumerate(ends):
                 rows.append((int(unit), cyc, float(res["rul_mean"][i]), float(res["rul_std"][i]),
-                             float(res["rul_lower"][i]), float(res["rul_upper"][i])))
-        df = pd.DataFrame(rows, columns=["unit_id", "cycle", "rul", "rul_std", "rul_low", "rul_high"])
+                             float(res["rul_lower"][i]), float(res["rul_upper"][i]), anomaly[i]))
+        df = pd.DataFrame(rows, columns=["unit_id", "cycle", "rul", "rul_std", "rul_low", "rul_high", "anomaly_score"])
         df["failure_probability"] = [failure_probability(m, s) for m, s in zip(df["rul"], df["rul_std"])]
         df.to_csv(path, index=False)
         return df
@@ -189,6 +217,10 @@ class LocalBackend:
     def _load_state(self) -> dict:
         if STATE_FILE.is_file():
             state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            known = {t["metric"] for t in state.get("thresholds", [])}
+            now = _iso(self.anchor)
+            state.setdefault("thresholds", []).extend(dict(t, updated_by=None, updated_at=now)
+                                                      for t in DEFAULT_THRESHOLDS if t["metric"] not in known)
         else:
             now = _iso(self.anchor)
             state = {
@@ -235,9 +267,15 @@ class LocalBackend:
         values = {"rul": rul, "failure_probability": prob, "anomaly_score": anomaly_score}
         return classify_severity(values, self._state["thresholds"])
 
+    @staticmethod
+    def _anomaly_of(row):
+        value = getattr(row, "anomaly_score", None)
+        return None if value is None or (isinstance(value, float) and math.isnan(value)) else float(value)
+
     def _prediction_dict(self, row) -> dict:
         unit, cycle = int(row.unit_id), int(row.cycle)
-        sev = self.classify(row.rul, row.failure_probability)
+        anomaly = self._anomaly_of(row)
+        sev = self.classify(row.rul, row.failure_probability, anomaly)
         return {
             "prediction_id": self._pid(unit, cycle),
             "machine_id": unit,
@@ -249,9 +287,9 @@ class LocalBackend:
             "rul_low": round(float(row.rul_low), 2),
             "rul_high": round(float(row.rul_high), 2),
             "failure_probability": round(float(row.failure_probability), 4),
-            "anomaly_score": None,
+            "anomaly_score": anomaly,
             "severity": sev,
-            "explanation_ref": None if sev == "normal" else f"shap/xgboost/{self._pid(unit, cycle)}",
+            "explanation_ref": None if sev == "normal" else f"ig/gru/{self._pid(unit, cycle)}",
         }
 
     def _rebuild_alerts(self):
@@ -260,7 +298,7 @@ class LocalBackend:
         for unit, grp in self.predictions.groupby("unit_id"):
             prev = "normal"
             for row in grp.itertuples(index=False):
-                sev = self.classify(row.rul, row.failure_probability)
+                sev = self.classify(row.rul, row.failure_probability, self._anomaly_of(row))
                 if SEVERITY_RANK[sev] > SEVERITY_RANK[prev]:
                     aid = int(unit) * 10 + SEVERITY_RANK[sev]
                     msg = (f"Engine {int(unit):03d}: predicted RUL {row.rul:.0f} cycles "
@@ -338,7 +376,8 @@ class LocalBackend:
                 "latest_rul_low": round(float(row.rul_low), 1),
                 "latest_rul_high": round(float(row.rul_high), 1),
                 "latest_failure_probability": round(float(row.failure_probability), 4),
-                "latest_severity": self.classify(row.rul, row.failure_probability),
+                "latest_anomaly_score": self._anomaly_of(row),
+                "latest_severity": self.classify(row.rul, row.failure_probability, self._anomaly_of(row)),
                 "open_alerts": open_counts.get(unit, 0),
                 "cycles_observed": self.last_cycle[unit],
                 "last_seen": _iso(self.anchor),
@@ -408,16 +447,23 @@ class LocalBackend:
         return dict(pred, alert_id=alert)
 
     # GET /predictions/{id}/explanation
-    def get_explanation(self, prediction_id: int, method: str = "shap", top_k: int = 3) -> dict:
-        if method not in ("shap", "lime"):
-            raise ApiError(422, "VALIDATION_ERROR", "method must be shap or lime")
+    def get_explanation(self, prediction_id: int, method: str = "ig", top_k: int = 3) -> dict:
+        if method not in ("ig", "shap", "lime"):
+            raise ApiError(422, "VALIDATION_ERROR", "method must be ig, shap or lime")
         unit, cycle = self._unpid(int(prediction_id))
-        row = self.features[(self.features.unit_id == unit) & (self.features.cycle == cycle)]
+        unit_feats = self.features[self.features.unit_id == unit].sort_values("cycle")
+        row = unit_feats[unit_feats.cycle == cycle]
         if row.empty:
             raise ApiError(404, "PREDICTION_NOT_FOUND", f"prediction {prediction_id} does not exist")
-        x = row[self.feature_order].to_numpy(dtype="float32")[0]
-        out = self.explainer.explain(x, method=method, top_k=top_k)
-        return dict(out, prediction_id=int(prediction_id))
+        if method == "ig":
+            upto = unit_feats[unit_feats.cycle <= cycle].tail(WINDOW)
+            if len(upto) < WINDOW:
+                raise ApiError(404, "PREDICTION_NOT_FOUND", f"prediction {prediction_id} does not exist")
+            out = self.ig_explainer.explain(upto[self.feature_order].to_numpy(dtype="float32"), top_k=top_k)
+        else:
+            x = row[self.feature_order].to_numpy(dtype="float32")[0]
+            out = self.explainer.explain(x, method=method, top_k=top_k)
+        return dict(out, prediction_id=int(prediction_id), prediction_model="gru")
 
     # POST /machines/{id}/simulations
     def simulate(self, machine_id: int, adjustments: list[dict], roi: dict | None = None,
@@ -449,7 +495,9 @@ class LocalBackend:
             "delta": {"rul": round(simulated["rul"] - baseline["rul"], 2),
                       "failure_probability": round(simulated["failure_probability"]
                                                    - baseline["failure_probability"], 4),
-                      "anomaly_score": None},
+                      "anomaly_score": (round(simulated["anomaly_score"] - baseline["anomaly_score"], 4)
+                                        if None not in (simulated["anomaly_score"], baseline["anomaly_score"])
+                                        else None)},
             "stored": False,
         }
         if roi:
@@ -459,19 +507,20 @@ class LocalBackend:
         return out
 
     def _predict_raw_windows(self, raw_frames: list[pd.DataFrame]) -> list[dict]:
-        seqs = []
+        seqs, anomalies = [], []
         for frame in raw_frames:
             feats = create_features(self._scale(frame))
             seqs.append(feats[self.feature_order].to_numpy(dtype="float32")[-WINDOW:])
+            anomalies.append(self._anomaly_scores(feats.tail(1))[0])
         out = []
-        for seq in seqs:  # one call per window -> identical MC-dropout noise, so unchanged input = zero delta
+        for seq, anomaly in zip(seqs, anomalies):  # one call per window -> identical MC-dropout noise
             res = self._mc_predict(seq[None, ...])
             m, s = float(res["rul_mean"][0]), float(res["rul_std"][0])
             p = failure_probability(m, s)
             out.append({"rul": round(m, 2), "rul_low": round(float(res["rul_lower"][0]), 2),
                         "rul_high": round(float(res["rul_upper"][0]), 2),
-                        "failure_probability": round(p, 4), "anomaly_score": None,
-                        "severity": self.classify(m, p)})
+                        "failure_probability": round(p, 4), "anomaly_score": anomaly,
+                        "severity": self.classify(m, p, anomaly)})
         return out
 
     def sensitivity(self, machine_id: int, step_fraction: float = 0.10,

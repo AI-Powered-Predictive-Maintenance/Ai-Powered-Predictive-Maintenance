@@ -1,4 +1,4 @@
-﻿"""Tests for the raw-readings -> model-features recipe (src/serving.py)."""
+"""Tests for the raw-readings -> model-features recipe (src/serving.py)."""
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -22,6 +22,8 @@ from serving import (  # noqa: E402
     validate_readings,
 )
 
+_RAW_TEST = pd.read_csv(ROOT / "data" / "raw" / "test_FD001.txt", sep=r"\s+", header=None, names=COLUMNS)
+SHORT_UNIT = int(_RAW_TEST.groupby("unit_id").size().idxmin())  # 31 cycles: shorter than the 59 the GRU normally needs
 GOLDEN = json.loads((ROOT / "artifacts" / "golden_example.json").read_text(encoding="utf-8"))
 
 
@@ -35,7 +37,7 @@ def pipeline():
     """The offline pipeline, run in memory (no files written)."""
     result = build_datasets()
     test = result["test"]
-    subset = test[test["unit_id"].isin([1, 49])]
+    subset = test[test["unit_id"].isin([1, 49, SHORT_UNIT])]
     return {"processed": subset, "features": create_features(subset)}
 
 
@@ -166,3 +168,26 @@ def test_negative_sensor_reading_is_rejected_but_negative_setting_is_allowed(art
             row["value"] = -1.0
     with pytest.raises(ContractError, match="non-negative"):
         validate_readings(readings, artifacts)
+
+
+def test_short_engine_full_history_matches_offline_windows(artifacts, pipeline):
+    """Reviewer item: engines with 30-58 cycles. With the machine's full history the API builds
+    exactly the sequence that offline training / test RMSE used (partial early windows)."""
+    meta, X_off, _ = create_windows(pipeline["features"], window=WINDOW, target_column="RUL", group_column="unit_id")
+    engine_raw = _RAW_TEST[_RAW_TEST["unit_id"] == SHORT_UNIT].reset_index(drop=True)
+    assert WINDOW <= len(engine_raw) < 2 * WINDOW - 1
+    unit_windows = X_off[(meta["unit_id"] == SHORT_UNIT).to_numpy()]
+    for n_rows in range(WINDOW, len(engine_raw) + 1):  # every cycle the engine reaches
+        seq = raw_window_to_sequence(engine_raw.head(n_rows), artifacts, seq_len=WINDOW, window_size=WINDOW,
+                                     full_history=True)
+        assert seq.shape == (WINDOW, 62)
+        np.testing.assert_allclose(seq, unit_windows[n_rows - WINDOW], rtol=1e-5, atol=1e-6)
+
+
+def test_short_history_still_needs_full_history_flag_and_30_rows(artifacts):
+    engine_raw = _RAW_TEST[_RAW_TEST["unit_id"] == SHORT_UNIT].reset_index(drop=True)
+    with pytest.raises(ContractError):  # without the flag a short frame may be a truncated window
+        raw_window_to_sequence(engine_raw, artifacts, seq_len=30, window_size=30)
+    with pytest.raises(ContractError) as error:
+        raw_window_to_sequence(engine_raw.head(29), artifacts, seq_len=30, window_size=30, full_history=True)
+    assert error.value.code == "INSUFFICIENT_DATA"
