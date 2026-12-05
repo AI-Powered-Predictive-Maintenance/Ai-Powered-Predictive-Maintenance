@@ -185,12 +185,7 @@ def raw_window_to_sequence(window, artifacts, seq_len=WINDOW, window_size=WINDOW
             steps.append([vec[column] for column in order])
         return np.asarray(steps, dtype=np.float32)
     trimmed = window.tail(required_rows)
-    min_rows = 1 if allow_short else required_rows
-    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=min_rows)
-    if allow_short and len(scaled) < required_rows:
-        pad_count = required_rows - len(scaled)
-        pad_df = pd.concat([scaled.iloc[[0]]] * pad_count, ignore_index=True)
-        scaled = pd.concat([pad_df, scaled], ignore_index=True)
+    scaled, scale_columns = _raw_to_scaled(trimmed, artifacts, min_rows=required_rows)
     sensor_columns = get_sensor_columns(scaled)
     order = artifacts["model_feature_columns"]
     steps = []
@@ -206,11 +201,16 @@ def out_of_training_range(window, artifacts, tolerance=0.5):
 
     Informational only: scaled values outside [0, 1] are expected for unseen engines.
     """
+    if window.empty:
+        return []
     scaler = artifacts["scaler"]
     last = window.iloc[-1]
     flagged = []
     for column, low, high in zip(artifacts["remaining_scale_columns"], scaler.data_min_, scaler.data_max_):
+        val = float(last[column])
+        if math.isnan(val):
+            continue
         margin = (high - low) * tolerance
-        if not (low - margin <= float(last[column]) <= high + margin):
+        if not (low - margin <= val <= high + margin):
             flagged.append(column)
     return flagged
