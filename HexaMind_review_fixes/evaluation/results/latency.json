@@ -1,0 +1,6 @@
+{
+  "median_ms": 72.073,
+  "p95_ms": 106.672,
+  "n": 100,
+  "note": "GRU, 30 MC samples, sequence build + model, 2-core CPU; full report in latency_report.json"
+}
