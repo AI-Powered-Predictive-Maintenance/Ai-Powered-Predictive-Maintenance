@@ -4,12 +4,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_PATH = re.compile(r"[A-Za-z]:\\\\|[A-Za-z]:\\Users|r\"\.\.\\|\.\.\\\\results")
+SKIP_DIRS = {"__pycache__", ".venv", "venv", ".git", "site-packages"}
 
 
 def python_files():
     return [
         p for p in ROOT.rglob("*.py")
-        if "__pycache__" not in p.parts and p.parts[-2] != "tests"
+        if not any(part in SKIP_DIRS for part in p.parts) and p.parts[-2] != "tests"
     ]
 
 
