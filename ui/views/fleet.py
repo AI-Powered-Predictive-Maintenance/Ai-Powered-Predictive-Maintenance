@@ -31,10 +31,13 @@ search = f4.text_input("Search machine", placeholder="e.g. 031")
 view = fleet[fleet["latest_severity"].isin(sev_filter) & fleet["status"].isin(status_filter)]
 if search:
     view = view[view["name"].str.contains(search, case=False, regex=False)]
-view = {"Lowest RUL first": lambda d: d.sort_values("latest_rul", na_position="last"),
-        "Highest failure probability": lambda d: d.sort_values("latest_failure_probability", ascending=False,
-                                                               na_position="last"),
-        "Machine name": lambda d: d.sort_values("name")}[sort_by](view)
+view = {
+    "Lowest RUL first": lambda d: d.sort_values("latest_rul", na_position="last"),
+    "Highest failure probability": lambda d: d.sort_values(
+        "latest_failure_probability", ascending=False, na_position="last"
+    ),
+    "Machine name": lambda d: d.sort_values("name"),
+}[sort_by](view)
 
 
 def _range(lo, hi) -> str:
@@ -47,29 +50,38 @@ left, right = st.columns([3, 2], gap="large")
 with left:
     st.subheader(f"Machines ({len(view)})")
     table = view.assign(
-        Status=view["latest_severity"].map(ui.severity_text),
-        RUL=view["latest_rul"].round(0),
+        Severity=view["latest_severity"].map(ui.severity_text),
+        RUL=view["latest_rul"].round(0).fillna(0).astype(int),
         Range=[_range(lo, hi) for lo, hi in zip(view["latest_rul_low"], view["latest_rul_high"])],
         Prob=view["latest_failure_probability"] * 100,
-    )[["machine_id", "name", "status", "Status", "RUL", "Range", "Prob", "open_alerts"]]
+    )[["machine_id", "name", "status", "Severity", "RUL", "Range", "Prob", "open_alerts"]]
     event = st.dataframe(
-        table, hide_index=True, width="stretch", height=520, on_select="rerun",
-        selection_mode="single-row", key="fleet_table",
+        table,
+        hide_index=True,
+        width="stretch",
+        height=520,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="fleet_table",
         column_config={
             "machine_id": None,
             "name": st.column_config.TextColumn("Machine"),
             "status": st.column_config.TextColumn("Status", width="small"),
-            "Status": st.column_config.TextColumn("Severity"),
+            "Severity": st.column_config.TextColumn("Severity"),
             "RUL": st.column_config.ProgressColumn("Predicted RUL (cycles)", min_value=0, max_value=125, format="%d"),
             "Range": st.column_config.TextColumn("90 % range", width="small"),
             "Prob": st.column_config.NumberColumn("Failure prob.", format="%.0f%%"),
             "open_alerts": st.column_config.NumberColumn("Alerts", width="small"),
-        })
+        },
+    )
     if event and event.selection.rows:
         ui.open_machine(str(table.iloc[event.selection.rows[0]]["machine_id"]))
 
 with right:
     st.subheader("Highest risk – lowest predicted RUL")
     st.plotly_chart(ui.risk_bar_chart(fleet, 15), width="stretch", config=ui.PLOT_CONFIG)
-    st.markdown('<div class="hm-note">Bars show the predicted RUL; whiskers show the 90 % range. '
-                'Colour = severity (also given in the table).</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="hm-note">Bars show the predicted RUL; whiskers show the 90 % range. '
+        "Colour = severity (also given in the table).</div>",
+        unsafe_allow_html=True,
+    )
