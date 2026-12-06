@@ -66,7 +66,7 @@ with left:
             "open_alerts": st.column_config.NumberColumn("Alerts", width="small"),
         })
     if event and event.selection.rows:
-        ui.open_machine(int(table.iloc[event.selection.rows[0]]["machine_id"]))
+        ui.open_machine(str(table.iloc[event.selection.rows[0]]["machine_id"]))
 
 with right:
     st.subheader("Highest risk – lowest predicted RUL")
