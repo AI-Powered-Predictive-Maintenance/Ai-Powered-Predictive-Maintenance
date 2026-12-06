@@ -256,10 +256,11 @@ def machine_picker(fleet: pd.DataFrame, key: str = "machine_id", label: str = "M
 
 
 
-def open_machine(machine_id: int):
-    st.session_state["machine_id"] = int(machine_id)
-    st.query_params["machine"] = str(int(machine_id))
-    st.switch_page("views/machine.py")
+def open_machine(machine_id):
+    try:
+        st.session_state["machine_id"] = int(machine_id)
+    except (ValueError, TypeError):
+        st.session_state["machine_id"] = str(machine_id)
 
 
 # ---------------------------------------------------------------------- charts
