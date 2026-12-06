@@ -9,11 +9,17 @@ c = ui.client()
 v = ui.version()
 alerts = ui.load_alerts(c, c.mode, v)
 fleet = ui.load_fleet(c, c.mode, v)
-_names = dict(zip(fleet["machine_id"].astype(int), fleet["name"])) if not fleet.empty else {}
+_names = dict(zip(fleet["machine_id"].astype(str), fleet["name"])) if not fleet.empty else {}
 
 
 def names(m) -> str:
-    return _names.get(int(m), f"Machine-{int(m):03d}")
+    key = str(m)
+    if key in _names:
+        return str(_names[key])
+    try:
+        return f"Machine-{int(key):03d}"
+    except (ValueError, TypeError):
+        return key
 
 tab_alerts, tab_thr = st.tabs(["Alert queue", "Thresholds"])
 
