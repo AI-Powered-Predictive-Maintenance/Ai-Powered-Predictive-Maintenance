@@ -9,3 +9,9 @@ joblib==1.6.0
 matplotlib==3.9.1
 requests==2.32.5
 scipy>=1.11.4,<2
+# Local mode runs the trained models in-process (GRU = PyTorch, XGBoost, SHAP).
+# CPU-only PyTorch wheel: the default one pulls CUDA and is far too big for Streamlit Cloud.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+xgboost==3.4.1
+shap>=0.49.1,<1

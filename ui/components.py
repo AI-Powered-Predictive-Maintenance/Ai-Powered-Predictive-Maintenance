@@ -85,7 +85,16 @@ def sign_in(api_url: str, username: str = "", password: str = "", token: str = "
     """
     try:
         rc = RemoteClient(api_url, token or None)
-        rc.health()
+        try:
+            rc.health()
+        except ApiError as err:
+            offline = err.code == "API_UNREACHABLE" or err.status in (404, 502, 503, 504) \
+                or "ngrok" in (err.message or "").lower()
+            if offline:
+                _client.clear()  # drop the cached "Connected" client so the app stops showing a dead API
+                return (f"The API at {api_url} is offline or not reachable. Start the backend and the ngrok "
+                        "tunnel, then try again, or click 'Continue in local mode'.")
+            raise
         if username and password:
             data = rc.login(username, password)
             user = data.get("user") or rc.me()
